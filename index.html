@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Blikjes</title>
+  <meta name="theme-color" content="#1f6f5c">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Blikjes">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <button class="icon-btn" id="back-btn" aria-label="Terug" hidden>‹</button>
+    <h1 id="title">Blikjes</h1>
+  </header>
+
+  <main id="view" tabindex="-1"></main>
+
+  <nav class="tabbar" aria-label="Hoofdmenu">
+    <button data-tab="registreren"><span class="ti">＋</span><span>Registreren</span></button>
+    <button data-tab="saldos"><span class="ti">€</span><span>Saldo's</span></button>
+    <button data-tab="geschiedenis"><span class="ti">☰</span><span>Geschiedenis</span></button>
+    <button data-tab="meer"><span class="ti">⋯</span><span>Meer</span></button>
+  </nav>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  <dialog id="modal"></dialog>
+
+  <script src="app.js"></script>
+</body>
+</html>

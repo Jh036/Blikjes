@@ -6,7 +6,7 @@
    ========================================================= */
 
 const OPSLAG_SLEUTEL = 'blikjes-data-v1';
-const APP_VERSIE = '1.0.0';
+const APP_VERSIE = '1.1.0';
 
 /* ---------- Gegevens ---------- */
 
@@ -859,11 +859,156 @@ VIEWS.producten = () => {
     <span class="amount">${euro(p.prijs)}</span><span class="chev">›</span></button>`).join('');
   return {
     titel: 'Producten',
-    html: `<button class="btn primary block" data-act="${act(() => productModal())}">＋ Product toevoegen</button>
+    html: `<div class="btn-row" style="margin-top:0">
+        <button class="btn primary" data-act="${act(() => productModal())}">＋ Product</button>
+        <button class="btn" data-act="${act(() => { imp.items = null; open('importeren'); })}">Lijst plakken</button>
+      </div>
       <div style="height:14px"></div>
-      ${lijst.length ? `<div class="list">${rijen}</div>` : '<div class="empty">Nog geen producten.</div>'}`,
+      ${lijst.length ? `<div class="list">${rijen}</div>` : '<div class="empty">Nog geen producten.<br>Tip: kopieer een menu van een website en kies <strong>Lijst plakken</strong>.</div>'}`,
   };
 };
+
+/* ---------- Producten importeren uit geplakte tekst ---------- */
+
+// Haalt namen en prijzen uit tekst die van een website, uit een PDF of uit Excel
+// is gekopieerd. Herkent bijv. "Cola 1,50", "Cola - € 1.50", "Cola;1,50" en
+// een naam met de prijs op de regel eronder.
+function leesMenu(tekst) {
+  // Getallen gevolgd door een inhoud of gewicht (0,33 l, 0,50 kg) zijn geen prijs.
+  const prijsRe = /(?:€\s*)?(\d{1,4}[.,]\d{2})(?!\d)(?!\s*(?:l|ltr|liter|cl|ml|kg|gr?|gram|stuks?|st)\b)\s*(?:€|eur(?:o)?\b)?/gi;
+  const regels = String(tekst || '').split(/\r?\n/).map(r => r.replace(/\s+/g, ' ').trim()).filter(Boolean);
+  const gevonden = [];
+  const gezien = new Set();
+  let losseNaam = null;
+  for (const regel of regels) {
+    const treffers = [...regel.matchAll(prijsRe)];
+    if (!treffers.length) {
+      losseNaam = /[a-zA-ZÀ-ÿ]/.test(regel) && regel.length <= 80 ? regel : null;
+      continue;
+    }
+    // Staat er een €-teken bij een van de bedragen, neem dan het laatste daarvan.
+    const metEuro = treffers.filter(t => /€|eur/i.test(t[0]));
+    const laatste = (metEuro.length ? metEuro : treffers)[(metEuro.length ? metEuro : treffers).length - 1];
+    let naam = regel.slice(0, laatste.index)
+      .replace(/[\s.\-–—:;,|·•…_\t]+$/, '')
+      .replace(/^[-–—•·*]+\s*/, '')
+      .trim();
+    if (!/[a-zA-ZÀ-ÿ]/.test(naam)) naam = losseNaam || '';
+    losseNaam = null;
+    if (!naam || naam.length > 80) continue;
+    const prijs = leesBedrag(laatste[1]);
+    if (!(prijs >= 0)) continue;
+    const sleutel = naam.toLowerCase();
+    if (gezien.has(sleutel)) continue;
+    gezien.add(sleutel);
+    gevonden.push({ naam, prijs });
+  }
+  return gevonden;
+}
+
+const imp = { tekst: '', items: null };
+
+VIEWS.importeren = () => {
+  if (!imp.items) {
+    return {
+      titel: 'Lijst plakken',
+      html: `<div class="notice">
+          <strong>Zo werkt het</strong>
+          <ol class="small" style="margin:6px 0 0;padding-left:20px">
+            <li>Open het bestelmenu op de website.</li>
+            <li>Selecteer de lijst met producten en prijzen en kies <em>Kopieer</em>.</li>
+            <li>Plak het hieronder en tik op <em>Producten zoeken</em>.</li>
+          </ol>
+          <p class="small" style="margin:8px 0 0">Je kunt daarna nog alles controleren. Niets wordt verstuurd: het blijft op deze telefoon.</p>
+        </div>
+        <label class="field"><span>Geplakte tekst</span>
+          <textarea id="imp-tekst" rows="10" placeholder="Bijvoorbeeld:&#10;Cola 0,33 l   € 1,00&#10;Red Bull      € 1,75&#10;Chips paprika € 0,80" data-input="${act(el => { imp.tekst = el.value; })}">${esc(imp.tekst)}</textarea></label>
+        <button class="btn primary block" data-act="${act(() => {
+          const items = leesMenu(imp.tekst);
+          if (!items.length) {
+            melding('Er zijn geen producten met een prijs gevonden.\n\nZorg dat elke regel een naam en een prijs bevat, bijvoorbeeld "Cola 1,50".');
+            return;
+          }
+          const bestaand = new Map(db.producten.map(p => [p.naam.toLowerCase(), p]));
+          imp.items = items.map(i => {
+            const b = bestaand.get(i.naam.toLowerCase());
+            return { ...i, bestaatAl: !!b, oudePrijs: b ? b.prijs : null, kiezen: !b };
+          });
+          render();
+          window.scrollTo(0, 0);
+        })}">Producten zoeken</button>
+        <div style="height:10px"></div>
+        <label class="btn block">Of kies een bestand (.csv of .txt)
+          <input type="file" accept=".csv,.txt,text/plain,text/csv" hidden data-change="${act(el => {
+            const f = el.files && el.files[0];
+            el.value = '';
+            if (!f) return;
+            const r = new FileReader();
+            r.onload = () => { imp.tekst = String(r.result || ''); render(); };
+            r.readAsText(f);
+          })}"></label>`,
+    };
+  }
+
+  const aantal = imp.items.filter(i => i.kiezen).length;
+  const rijen = imp.items.map((i, n) => `<div class="row" style="align-items:flex-start">
+      <input type="checkbox" style="width:22px;height:22px;margin-top:12px;accent-color:var(--accent)" ${i.kiezen ? 'checked' : ''}
+        aria-label="Toevoegen" data-change="${act(el => { i.kiezen = el.checked; werkImportKnopBij(); })}">
+      <div class="main">
+        <div class="inline">
+          <input value="${esc(i.naam)}" aria-label="Naam" maxlength="60" style="flex:2" data-input="${act(el => { i.naam = el.value; })}">
+          <input value="${bedragInvoer(i.prijs)}" aria-label="Prijs" inputmode="decimal" style="flex:1" data-input="${act(el => { i.prijsTekst = el.value; })}">
+        </div>
+        ${i.bestaatAl ? `<div class="sub" style="margin-top:4px">Bestaat al (nu ${euro(i.oudePrijs)}). Aanvinken = prijs bijwerken.</div>` : ''}
+      </div></div>`).join('');
+
+  return {
+    titel: 'Controleren',
+    html: `<p class="muted small" style="margin-top:0">${imp.items.length} ${imp.items.length === 1 ? 'product' : 'producten'} gevonden.
+        Pas namen of prijzen aan waar nodig en vink uit wat je niet wilt.</p>
+      <div class="chips">
+        <button class="chip" data-act="${act(() => { imp.items.forEach(i => { i.kiezen = true; }); render(); })}">Alles aanvinken</button>
+        <button class="chip" data-act="${act(() => { imp.items.forEach(i => { i.kiezen = false; }); render(); })}">Alles uitvinken</button>
+        <button class="chip" data-act="${act(() => { imp.items = null; render(); })}">Opnieuw plakken</button>
+      </div>
+      <div class="list">${rijen}</div>
+      <div class="sticky-bottom">
+        <button class="btn primary block" id="imp-knop" ${aantal ? '' : 'disabled'} data-act="${act(voerImportUit)}">${importKnopTekst(aantal)}</button>
+      </div>`,
+  };
+};
+
+const importKnopTekst = n => `${n} ${n === 1 ? 'product' : 'producten'} toevoegen`;
+function werkImportKnopBij() {
+  const knop = document.getElementById('imp-knop');
+  if (!knop) return;
+  const n = imp.items.filter(i => i.kiezen).length;
+  knop.textContent = importKnopTekst(n);
+  knop.disabled = !n;
+}
+
+function voerImportUit() {
+  const gekozen = imp.items.filter(i => i.kiezen);
+  const fouten = [];
+  for (const i of gekozen) {
+    i.naam = i.naam.trim();
+    if (i.prijsTekst !== undefined) i.prijs = leesBedrag(i.prijsTekst);
+    if (!i.naam) fouten.push('een product zonder naam');
+    else if (!(i.prijs >= 0)) fouten.push(`${i.naam}: ongeldige prijs`);
+  }
+  if (fouten.length) { melding('Controleer eerst:\n\n' + fouten.slice(0, 8).join('\n')); return; }
+  let nieuw = 0, bijgewerkt = 0;
+  for (const i of gekozen) {
+    const b = db.producten.find(p => p.naam.toLowerCase() === i.naam.toLowerCase());
+    if (b) { b.prijs = i.prijs; b.actief = true; bijgewerkt++; }
+    else { db.producten.push({ id: nieuwId(), naam: i.naam, prijs: i.prijs, actief: true }); nieuw++; }
+  }
+  bewaar();
+  imp.items = null;
+  imp.tekst = '';
+  terug();
+  toast([nieuw && `${nieuw} toegevoegd`, bijgewerkt && `${bijgewerkt} bijgewerkt`].filter(Boolean).join(', '));
+}
 
 function productModal(p, naToevoegen) {
   const gebruikt = p && db.registraties.some(r => r.productId === p.id);

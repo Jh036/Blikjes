@@ -10,7 +10,10 @@ Web-app voor de telefoon om bij te houden wat welke werknemer pakt (blikjes, sna
 - **Beheer:** werknemers en producten toevoegen, wijzigen of op inactief zetten.
 - **Back-up:** gegevens opslaan als bestand en terugzetten.
 
-Alle gegevens staan lokaal op de telefoon (geen server, geen account). Maak dus regelmatig een back-up.
+## Opslag
+De app werkt op twee manieren:
+- **Als Claude-pagina (artifact):** de gegevens staan in de online database van de pagina, in het Claude-account van de eigenaar. Alleen de eigenaar kan ze lezen en wijzigen.
+- **Als losse web-app** (bijv. GitHub Pages): de gegevens staan alleen in de browser van de telefoon. Maak dan regelmatig een back-up.
 
 ## Lokaal starten
 ```

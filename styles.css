@@ -160,7 +160,7 @@ button.row { cursor: pointer; }
 
 label.field { display: block; margin-bottom: 12px; }
 label.field > span { display: block; font-size: .85rem; color: var(--muted); margin-bottom: 4px; font-weight: 600; }
-input[type=text], input[type=number], input[type=date], input:not([type]), select, textarea {
+input[type=text], input[type=search], input[type=number], input[type=date], input:not([type]), select, textarea {
   font-size: 16px;
   width: 100%; padding: 12px; border: 1px solid var(--line); border-radius: 10px;
   background: var(--bg); min-height: 46px; -webkit-appearance: none; appearance: none;
@@ -207,3 +207,13 @@ dialog {
 dialog::backdrop { background: rgba(0,0,0,.45); }
 dialog form, dialog .dlg { padding: 18px; }
 dialog h3 { margin: 0 0 14px; font-size: 1.15rem; }
+
+[hidden] { display: none !important; }
+.zoekbalk { position: relative; margin-bottom: 12px; }
+.zoekbalk input { padding-right: 44px; }
+.zoekbalk input::-webkit-search-cancel-button { display: none; }
+.zoek-wis {
+  position: absolute; right: 4px; top: 50%; transform: translateY(-50%);
+  width: 38px; height: 38px; border: 0; border-radius: 50%;
+  background: none; color: var(--muted); font-size: 1.5rem; line-height: 1; cursor: pointer;
+}

@@ -6,7 +6,7 @@
    ========================================================= */
 
 const OPSLAG_SLEUTEL = 'blikjes-data-v1';
-const APP_VERSIE = '1.1.0';
+const APP_VERSIE = '1.2.0';
 
 /* ---------- Gegevens ---------- */
 
@@ -270,7 +270,30 @@ function foutMelding(form, veld, tekst) {
 
 /* ---------- Registreren ---------- */
 
-const reg = { datum: vandaag(), aantallen: {} };
+const reg = { datum: vandaag(), aantallen: {}, zoek: '' };
+
+// Zoeken zonder hoofdletters en accenten: "creme" vindt ook "Crème".
+const normaal = t => String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+
+// Filtert de producttegels in het scherm zelf, zodat het toetsenbord open blijft.
+function filterProducten() {
+  const woorden = normaal(reg.zoek).split(/\s+/).filter(Boolean);
+  let zichtbaar = 0;
+  document.querySelectorAll('#productgrid [data-naam]').forEach(t => {
+    const ok = woorden.every(w => t.dataset.naam.includes(w));
+    t.hidden = !ok;
+    if (ok) zichtbaar++;
+  });
+  const geen = document.getElementById('zoek-geen');
+  if (geen) {
+    geen.hidden = zichtbaar > 0 || !woorden.length;
+    const naam = document.getElementById('zoek-geen-naam');
+    if (naam) naam.textContent = reg.zoek.trim();
+  }
+  const wis = document.getElementById('zoek-wis');
+  if (wis) wis.hidden = !reg.zoek;
+  return zichtbaar;
+}
 
 VIEWS.registreren = () => {
   const actief = db.werknemers.filter(w => w.actief).sort(opNaam);
@@ -309,6 +332,7 @@ function datumMelding() {
 
 function kiesWerknemer(id) {
   reg.aantallen = {};
+  reg.zoek = '';
   open('regProducten', { werknemerId: id });
 }
 
@@ -322,9 +346,12 @@ VIEWS.regProducten = ({ werknemerId }) => {
     totaalAantal += n;
     totaalBedrag += n * p.prijs;
   }
+  const gekozen = Object.entries(reg.aantallen)
+    .filter(([pid, n]) => n > 0 && product(pid))
+    .map(([pid, n]) => `${n}× ${esc(product(pid).naam)}`).join(', ');
   const tegels = actief.map(p => {
     const n = reg.aantallen[p.id] || 0;
-    return `<div class="tile product-tile ${n ? 'selected' : ''}" role="button" tabindex="0"
+    return `<div class="tile product-tile ${n ? 'selected' : ''}" role="button" tabindex="0" data-naam="${esc(normaal(p.naam))}"
         data-act="${act(() => { reg.aantallen[p.id] = n + 1; render(); })}">
       <span class="name">${esc(p.naam)}</span><span class="sub">${euro(p.prijs)}</span>
       ${n ? `<span class="count">${n}</span>
@@ -340,18 +367,47 @@ VIEWS.regProducten = ({ werknemerId }) => {
           if (el.value) reg.datum = el.value;
         })}"></label>
       <h2>Wat is er gepakt?</h2>
-      ${actief.length ? '' : '<p class="muted">Er zijn nog geen producten. Voeg er hieronder een toe.</p>'}
-      <div class="grid">${tegels}
+      ${actief.length ? `<div class="zoekbalk">
+          <input type="search" id="zoek-product" placeholder="Zoek product…" autocomplete="off" enterkeyhint="search"
+            aria-label="Zoek product" value="${esc(reg.zoek)}" data-input="${act(el => { reg.zoek = el.value; filterProducten(); })}">
+          <button type="button" id="zoek-wis" class="zoek-wis" aria-label="Zoekopdracht wissen" hidden data-act="${act(() => {
+            reg.zoek = '';
+            const veld = document.getElementById('zoek-product');
+            veld.value = '';
+            filterProducten();
+            veld.focus();
+          })}">×</button>
+        </div>` : '<p class="muted">Er zijn nog geen producten. Voeg er hieronder een toe.</p>'}
+      <div id="zoek-geen" class="empty" hidden style="padding:16px">
+        Geen product gevonden voor "<span id="zoek-geen-naam"></span>".<br>
+        <button class="btn" data-act="${act(() => productModal(null, nieuw => {
+          reg.aantallen[nieuw.id] = 1;
+          reg.zoek = '';
+        }, reg.zoek.trim()))}">＋ Toevoegen als nieuw product</button>
+      </div>
+      <div class="grid" id="productgrid">${tegels}
         <div class="tile" role="button" tabindex="0" data-act="${act(() => productModal(null, nieuw => {
           reg.aantallen[nieuw.id] = 1;
+          reg.zoek = '';
         }))}">
           <span class="name">＋ Product</span><span class="sub">nieuw toevoegen</span></div>
       </div>
       <div class="sticky-bottom">
         <div class="summary"><span>${stuks(totaalAantal)}</span><span>${euro(totaalBedrag)}</span></div>
+        ${gekozen ? `<div class="muted small" style="margin:-4px 0 10px">${gekozen}</div>` : ''}
         <button class="btn primary block" ${totaalAantal ? '' : 'disabled'}
           data-act="${act(() => slaRegistratieOp(werknemerId))}">Opslaan voor ${esc(w ? w.naam : '')}</button>
       </div>`,
+    na: () => {
+      filterProducten();
+      const veld = document.getElementById('zoek-product');
+      if (veld) veld.addEventListener('keydown', e => {
+        if (e.key !== 'Enter') return;
+        e.preventDefault();
+        const eerste = document.querySelector('#productgrid [data-naam]:not([hidden])');
+        if (eerste && reg.zoek.trim()) { eerste.click(); toast('Toegevoegd: ' + eerste.querySelector('.name').textContent, null, null, 1500); }
+      });
+    },
   };
 };
 
@@ -369,6 +425,7 @@ function slaRegistratieOp(werknemerId) {
   const totaal = nieuw.reduce((s, r) => s + regBedrag(r), 0);
   const ids = new Set(nieuw.map(r => r.id));
   reg.aantallen = {};
+  reg.zoek = '';
   terug();
   toast(`Opgeslagen: ${naamVan(werknemerId)} · ${euro(totaal)}`, 'Ongedaan maken', () => {
     db.registraties = db.registraties.filter(r => !ids.has(r.id));
@@ -1010,11 +1067,11 @@ function voerImportUit() {
   toast([nieuw && `${nieuw} toegevoegd`, bijgewerkt && `${bijgewerkt} bijgewerkt`].filter(Boolean).join(', '));
 }
 
-function productModal(p, naToevoegen) {
+function productModal(p, naToevoegen, standaardNaam = '') {
   const gebruikt = p && db.registraties.some(r => r.productId === p.id);
   openModal(`<form>
     <h3>${p ? 'Product bewerken' : 'Nieuw product'}</h3>
-    <label class="field"><span>Naam</span><input name="naam" required maxlength="60" autofocus autocomplete="off" placeholder="bijv. Cola" value="${esc(p ? p.naam : '')}"></label>
+    <label class="field"><span>Naam</span><input name="naam" required maxlength="60" autofocus autocomplete="off" placeholder="bijv. Cola" value="${esc(p ? p.naam : standaardNaam)}"></label>
     <label class="field"><span>Prijs (€)</span><input name="prijs" inputmode="decimal" required placeholder="bijv. 1,00" value="${p ? bedragInvoer(p.prijs) : ''}"></label>
     ${p ? `<label class="check"><input type="checkbox" name="actief" ${p.actief ? 'checked' : ''}> Actief (zichtbaar bij registreren)</label>
       <p class="muted small">Een nieuwe prijs geldt alleen voor nieuwe registraties. Bestaande registraties houden hun oude prijs.</p>` : ''}

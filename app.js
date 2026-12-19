@@ -34,158 +34,14 @@ function isGeldigeData(d) {
     ['werknemers', 'producten', 'registraties', 'betalingen'].every(k => Array.isArray(d[k]));
 }
 
-/*
-  Twee manieren van opslaan:
-  - 'lokaal': in de browser van dit apparaat (losse web-app, bijv. GitHub Pages).
-  - 'online': in de database van de Claude-pagina (artifact), zodat de gegevens
-    in je account staan en niet verloren gaan als je telefoon kwijt is.
-  De rest van de app werkt altijd met het object `db` in het geheugen;
-  bewaar() schrijft na elke wijziging alleen de veranderde documenten weg.
-*/
-const ONLINE = !!(self.claude && typeof self.claude.use === 'function');
-const opslag = {
-  modus: ONLINE ? 'laden' : 'lokaal', // 'laden' | 'online' | 'lokaal' | 'fout'
-  cdb: null,
-  opgeslagen: new Map(),   // pad -> JSON zoals het in de online database staat
-  binnen: {},              // collectie -> Map(id -> data) uit de laatste snapshot
-  definitief: new Set(),   // collecties waarvan een niet-cache snapshot binnen is
-  bezig: 0,                // aantal schrijfacties dat nog loopt
-  wachtrij: Promise.resolve(),
-  traag: false,
-  foutTekst: '',
-};
-const COLLECTIES = ['werknemers', 'producten', 'registraties', 'betalingen', 'instellingen'];
-
-let db = ONLINE ? legeData() : laad();
+let db = laad();
 
 function bewaar() {
-  if (opslag.modus === 'online') return bewaarOnline();
   try {
     localStorage.setItem(OPSLAG_SLEUTEL, JSON.stringify(db));
   } catch (e) {
     melding('Opslaan is mislukt. Mogelijk is de opslag van het apparaat vol.\n\n' + e.message);
   }
-}
-
-// Zet het geheugen-object om naar documenten. Registraties en betalingen worden
-// per maand/jaar gebundeld, zodat het aantal documenten klein blijft.
-function naarDocumenten(d) {
-  const docs = new Map();
-  const sorteer = a => a.slice().sort((x, y) => (x.id < y.id ? -1 : 1));
-  for (const w of d.werknemers) docs.set('werknemers/' + w.id, w);
-  for (const p of d.producten) docs.set('producten/' + p.id, p);
-  const perMaand = {};
-  for (const r of d.registraties) (perMaand[r.datum.slice(0, 7)] ||= []).push(r);
-  for (const [m, items] of Object.entries(perMaand)) docs.set('registraties/' + m, { maand: m, items: sorteer(items) });
-  const perJaar = {};
-  for (const b of d.betalingen) (perJaar[b.datum.slice(0, 4)] ||= []).push(b);
-  for (const [j, items] of Object.entries(perJaar)) docs.set('betalingen/' + j, { jaar: j, items: sorteer(items) });
-  if (d.laatsteBackup) docs.set('instellingen/app', { laatsteBackup: d.laatsteBackup });
-  return docs;
-}
-
-function vanDocumenten(binnen) {
-  const d = legeData();
-  const waarden = c => [...((binnen[c] || new Map()).values())];
-  d.werknemers = waarden('werknemers').map(x => ({ ...x }));
-  d.producten = waarden('producten').map(x => ({ ...x }));
-  d.registraties = waarden('registraties').flatMap(x => (x.items || []).map(r => ({ ...r })));
-  d.betalingen = waarden('betalingen').flatMap(x => (x.items || []).map(b => ({ ...b })));
-  const inst = (binnen.instellingen || new Map()).get('app');
-  d.laatsteBackup = inst ? inst.laatsteBackup || null : null;
-  return d;
-}
-
-function bewaarOnline() {
-  const nieuw = new Map([...naarDocumenten(db)].map(([pad, v]) => [pad, JSON.stringify(v)]));
-  const paden = new Set([...nieuw.keys(), ...opslag.opgeslagen.keys()]);
-  for (const pad of paden) {
-    const json = nieuw.get(pad);
-    if (json === opslag.opgeslagen.get(pad)) continue;
-    if (json === undefined) opslag.opgeslagen.delete(pad); else opslag.opgeslagen.set(pad, json);
-    schrijf(pad, json);
-  }
-}
-
-// Eén schrijfactie tegelijk; zolang er geschreven wordt, worden binnenkomende
-// snapshots bewaard maar pas daarna toegepast (anders kan een wijziging verloren gaan).
-function schrijf(pad, json) {
-  opslag.bezig++;
-  opslag.wachtrij = opslag.wachtrij.then(async () => {
-    const ref = opslag.cdb.doc(pad);
-    const doe = () => json === undefined ? ref.delete() : ref.set(JSON.parse(json));
-    try {
-      try { await doe(); }
-      catch (e) {
-        if (e && e.code === 'unavailable') { await new Promise(r => setTimeout(r, 800 + Math.random() * 800)); await doe(); }
-        else throw e;
-      }
-    } catch (e) {
-      const code = e && e.code;
-      toast(code === 'quota_exceeded'
-        ? 'Opslaan mislukt: de online opslag is vol.'
-        : 'Opslaan is mislukt. Controleer je internetverbinding en probeer het opnieuw.', null, null, 8000);
-      opslag.opgeslagen.delete(pad); // volgende bewaar() probeert het opnieuw
-    } finally {
-      opslag.bezig--;
-      if (!opslag.bezig) pasSnapshotsToe();
-    }
-  });
-}
-
-function startOnline() {
-  render(); // toont "laden…"
-  const timer = setTimeout(() => { opslag.traag = true; if (opslag.modus === 'laden') render(); }, 10000);
-  self.claude.use('db').then(cdb => {
-    if (!cdb) {
-      clearTimeout(timer);
-      opslag.modus = 'fout';
-      opslag.foutTekst = 'De online opslag is niet beschikbaar. Ben je ingelogd bij Claude?';
-      render();
-      return;
-    }
-    opslag.cdb = cdb;
-    for (const c of COLLECTIES) {
-      cdb.collection(c).onSnapshot(snap => {
-        const m = new Map();
-        for (const d of snap.docs) if (d.exists) m.set(d.id, d.data());
-        opslag.binnen[c] = m;
-        if (!snap.metadata.fromCache) opslag.definitief.add(c);
-        if (opslag.modus === 'laden' && opslag.definitief.size === COLLECTIES.length) {
-          clearTimeout(timer);
-          opslag.modus = 'online';
-        }
-        pasSnapshotsToe();
-      }, err => {
-        clearTimeout(timer);
-        opslag.modus = 'fout';
-        opslag.foutTekst = err && err.code === 'revoked'
-          ? 'De verbinding met de online opslag is verbroken. Open de pagina opnieuw.'
-          : 'De gegevens konden niet geladen worden. Open de pagina later opnieuw.';
-        render();
-      });
-    }
-  }, () => {
-    clearTimeout(timer);
-    opslag.modus = 'fout';
-    opslag.foutTekst = 'De online opslag is niet beschikbaar.';
-    render();
-  });
-}
-
-let renderUitgesteld = false;
-function pasSnapshotsToe() {
-  if (opslag.modus !== 'online' || opslag.bezig) return;
-  const opnieuw = vanDocumenten(opslag.binnen);
-  opslag.opgeslagen = new Map([...naarDocumenten(opnieuw)].map(([pad, v]) => [pad, JSON.stringify(v)]));
-  const was = JSON.stringify([...naarDocumenten(db)]);
-  const wordt = JSON.stringify([...naarDocumenten(opnieuw)]);
-  const eersteKeer = !pasSnapshotsToe.gedaan;
-  pasSnapshotsToe.gedaan = true;
-  if (was === wordt && !eersteKeer) return;
-  db = opnieuw;
-  if ($modal.open || $vraag.open) renderUitgesteld = true;
-  else render();
 }
 
 const nieuwId = () => (self.crypto && crypto.randomUUID)
@@ -328,15 +184,6 @@ const VIEWS = {};
 
 function render() {
   acties = {};
-  if (opslag.modus === 'laden' || opslag.modus === 'fout') {
-    $titel.textContent = 'Blikjes';
-    $terug.hidden = true;
-    $view.innerHTML = opslag.modus === 'fout'
-      ? `<div class="empty"><p><strong>Er ging iets mis</strong></p><p>${esc(opslag.foutTekst)}</p></div>`
-      : `<div class="empty"><p>Gegevens laden…</p>${opslag.traag
-        ? '<p class="small">Dit duurt langer dan normaal. Controleer je internetverbinding; de app blijft het proberen.</p>' : ''}</div>`;
-    return;
-  }
   const top = nav.stapel[nav.stapel.length - 1];
   const view = top ? top.view : nav.tab;
   const resultaat = VIEWS[view](top ? top.params : {});
@@ -380,9 +227,8 @@ function sluitModal() {
   return false;
 }
 $modal.addEventListener('click', e => { if (e.target === $modal) $modal.close(); });
-$modal.addEventListener('close', () => { if (renderUitgesteld && !$vraag.open) { renderUitgesteld = false; render(); } });
 
-// Vervangt alert()/confirm(): die werken niet overal (bijv. niet in een Claude-pagina).
+// Eigen vensters in plaats van alert()/confirm(): mooier en overal hetzelfde.
 const $vraag = document.getElementById('vraag');
 function vraag(tekst, { ok = 'OK', annuleer = 'Annuleren', gevaar = false, alleenOk = false } = {}) {
   return new Promise(resolve => {
@@ -399,7 +245,6 @@ function vraag(tekst, { ok = 'OK', annuleer = 'Annuleren', gevaar = false, allee
     }));
     $vraag.addEventListener('close', () => {
       resolve(antwoord);
-      if (renderUitgesteld && !$modal.open) { renderUitgesteld = false; render(); }
     }, { once: true });
     $vraag.showModal();
   });
@@ -758,9 +603,9 @@ function registratieModal(r) {
 VIEWS.meer = () => {
   const heeftData = db.registraties.length > 0;
   const dagenGeleden = db.laatsteBackup ? Math.floor((Date.now() - new Date(db.laatsteBackup)) / 864e5) : null;
-  const backupWaarschuwing = heeftData && opslag.modus !== 'online' && (dagenGeleden === null || dagenGeleden >= 7)
+  const backupWaarschuwing = heeftData && (dagenGeleden === null || dagenGeleden >= 7)
     ? `<div class="notice warn">${dagenGeleden === null ? 'Je hebt nog geen back-up gemaakt.' : `Je laatste back-up is ${dagenGeleden} dagen oud.`}
-       ${opslag.modus === 'online' ? 'De gegevens staan online, maar een eigen kopie is verstandig.' : 'Alle gegevens staan alleen op deze telefoon.'} <a href="#" data-act="${act(() => open('backup'))}">Maak een back-up</a></div>`
+       Alle gegevens staan alleen op deze telefoon. <a href="#" data-act="${act(() => open('backup'))}">Maak een back-up</a></div>`
     : '';
   const item = (titel, sub, fn) => `<button class="row" data-act="${act(fn)}">
     <div class="main"><div class="title">${titel}</div><div class="sub">${sub}</div></div><span class="chev">›</span></button>`;
@@ -778,7 +623,7 @@ VIEWS.meer = () => {
       <h2>Gegevens</h2>
       <div class="list">
         ${item('Back-up', db.laatsteBackup ? 'Laatste: ' + esc(datumTekst(isoDatum(new Date(db.laatsteBackup)))) : 'Nog geen back-up gemaakt', () => open('backup'))}
-        ${ONLINE ? '' : item('Installeren op telefoon', 'Als app op je beginscherm zetten', () => open('installeren'))}
+        ${item('Installeren op telefoon', 'Als app op je beginscherm zetten', () => open('installeren'))}
       </div>
       <p class="muted small" style="text-align:center;margin-top:24px">Blikjes ${APP_VERSIE}</p>`,
   };
@@ -900,18 +745,6 @@ function downloadCsv(bestandsnaam, rijen) {
 }
 
 async function downloadBestand(bestandsnaam, blob) {
-  if (ONLINE) {
-    const dl = await self.claude.use('downloads').catch(() => null);
-    if (!dl) { melding('Bestanden opslaan is hier niet beschikbaar. Open de pagina in de browser of op een computer.'); return false; }
-    try { await dl.save({ filename: bestandsnaam, data: blob }); return true; }
-    catch (e) {
-      if (e && e.code === 'declined') return false;
-      if (e && e.code === 'host_unavailable') melding('Deze app kan hier geen bestanden opslaan. Open de pagina in de browser of op een computer.');
-      else if (e && e.code === 'rate_limited') toast('Even wachten en opnieuw proberen.');
-      else melding('Opslaan van het bestand is mislukt.');
-      return false;
-    }
-  }
   const bestand = new File([blob], bestandsnaam, { type: blob.type });
   // Op telefoons werkt "delen" vaak beter dan downloaden (bijv. naar mail of bestanden).
   if (navigator.canShare && navigator.canShare({ files: [bestand] }) && /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent)) {
@@ -1079,9 +912,8 @@ function productModal(p, naToevoegen) {
 
 VIEWS.backup = () => ({
   titel: 'Back-up',
-  html: `<div class="notice">${opslag.modus === 'online'
-      ? 'De gegevens worden online in je Claude-account bewaard. Een eigen back-up is extra zekerheid, bijvoorbeeld voordat je veel wijzigt.'
-      : 'Alle gegevens staan <strong>alleen op deze telefoon</strong>. Maak regelmatig een back-up en bewaar die ergens anders (bijv. mail hem naar jezelf of zet hem in iCloud/Google Drive).'}</div>
+  html: `<div class="notice">Alle gegevens staan <strong>alleen op deze telefoon</strong>. Maak regelmatig een back-up
+      en bewaar die ergens anders (bijv. mail hem naar jezelf of zet hem in iCloud/Google Drive).</div>
     <div class="card">
       <p style="margin-top:0"><strong>Back-up maken</strong><br>
       <span class="muted small">${db.laatsteBackup ? 'Laatste back-up: ' + esc(new Date(db.laatsteBackup).toLocaleString('nl-NL')) : 'Je hebt nog geen back-up gemaakt.'}</span></p>
@@ -1170,12 +1002,12 @@ VIEWS.installeren = () => {
 if (navigator.storage && navigator.storage.persist) {
   navigator.storage.persist().catch(() => {});
 }
-if (!ONLINE && 'serviceWorker' in navigator && location.protocol.startsWith('http')) {
+if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
   window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
 }
 // Andere tab/venster wijzigde de gegevens: opnieuw inlezen.
 window.addEventListener('storage', e => {
-  if (!ONLINE && e.key === OPSLAG_SLEUTEL) { db = laad(); render(); }
+  if (e.key === OPSLAG_SLEUTEL) { db = laad(); render(); }
 });
 
-if (ONLINE) startOnline(); else render();
+render();

@@ -6,7 +6,7 @@
    ========================================================= */
 
 const OPSLAG_SLEUTEL = 'blikjes-data-v1';
-const APP_VERSIE = '1.2.0';
+const APP_VERSIE = '1.3.0';
 
 /* ---------- Gegevens ---------- */
 
@@ -155,6 +155,7 @@ const $titel = document.getElementById('title');
 const $terug = document.getElementById('back-btn');
 
 function gaNaarTab(tab) {
+  prodBeheer.selectie = null;
   nav.tab = tab;
   nav.stapel = [];
   render();
@@ -174,6 +175,7 @@ function terug() {
 window.addEventListener('popstate', () => {
   if (historieDiepte > 0) historieDiepte--;
   if (sluitModal()) return;
+  prodBeheer.selectie = null;
   if (nav.stapel.length) { nav.stapel.pop(); render(); window.scrollTo(0, 0); }
 });
 $terug.addEventListener('click', terug);
@@ -909,21 +911,109 @@ function werknemerModal(w) {
   });
 }
 
+const prodBeheer = { zoek: '', selectie: null }; // selectie: null = gewone modus, anders Set met ids
+
+function filterProductLijst() {
+  const woorden = normaal(prodBeheer.zoek).split(/\s+/).filter(Boolean);
+  let zichtbaar = 0;
+  document.querySelectorAll('#productlijst [data-naam]').forEach(r => {
+    const ok = woorden.every(w => r.dataset.naam.includes(w));
+    r.hidden = !ok;
+    if (ok) zichtbaar++;
+  });
+  const geen = document.getElementById('prod-geen');
+  if (geen) geen.hidden = zichtbaar > 0;
+  const wis = document.getElementById('prod-zoek-wis');
+  if (wis) wis.hidden = !prodBeheer.zoek;
+  const alles = document.getElementById('prod-alles');
+  if (alles) alles.textContent = woorden.length ? `Alle ${zichtbaar} gevonden selecteren` : 'Alles selecteren';
+}
+
+function zichtbareProductIds() {
+  return [...document.querySelectorAll('#productlijst [data-naam]:not([hidden])')].map(r => r.dataset.id);
+}
+
 VIEWS.producten = () => {
   const lijst = db.producten.slice().sort((a, b) => (b.actief - a.actief) || opNaam(a, b));
-  const rijen = lijst.map(p => `<button class="row ${p.actief ? '' : 'inactive'}" data-act="${act(() => productModal(p))}">
-    <div class="main"><div class="title">${esc(p.naam)}</div>${p.actief ? '' : '<div class="sub">Inactief</div>'}</div>
-    <span class="amount">${euro(p.prijs)}</span><span class="chev">›</span></button>`).join('');
-  return {
-    titel: 'Producten',
-    html: `<div class="btn-row" style="margin-top:0">
+  const sel = prodBeheer.selectie;
+  const rijen = lijst.map(p => {
+    const gekozen = sel && sel.has(p.id);
+    const klik = sel
+      ? act(() => { gekozen ? sel.delete(p.id) : sel.add(p.id); render(); })
+      : act(() => productModal(p));
+    return `<button class="row ${p.actief ? '' : 'inactive'} ${gekozen ? 'row-gekozen' : ''}" data-id="${esc(p.id)}" data-naam="${esc(normaal(p.naam))}" data-act="${klik}">
+      ${sel ? `<span class="vinkje ${gekozen ? 'aan' : ''}" aria-hidden="true">${gekozen ? '✓' : ''}</span>` : ''}
+      <div class="main"><div class="title">${esc(p.naam)}</div>${p.actief ? '' : '<div class="sub">Inactief</div>'}</div>
+      <span class="amount">${euro(p.prijs)}</span>${sel ? '' : '<span class="chev">›</span>'}</button>`;
+  }).join('');
+
+  const zoekbalk = lijst.length ? `<div class="zoekbalk">
+      <input type="search" id="prod-zoek" placeholder="Zoek in producten…" autocomplete="off" aria-label="Zoek in producten"
+        value="${esc(prodBeheer.zoek)}" data-input="${act(el => { prodBeheer.zoek = el.value; filterProductLijst(); })}">
+      <button type="button" id="prod-zoek-wis" class="zoek-wis" aria-label="Zoekopdracht wissen" hidden data-act="${act(() => {
+        prodBeheer.zoek = '';
+        const veld = document.getElementById('prod-zoek');
+        veld.value = '';
+        filterProductLijst();
+      })}">×</button>
+    </div>` : '';
+
+  const knoppen = sel
+    ? `<div class="chips">
+        <button class="chip" id="prod-alles" data-act="${act(() => { zichtbareProductIds().forEach(id => sel.add(id)); render(); })}">Alles selecteren</button>
+        <button class="chip" data-act="${act(() => { sel.clear(); render(); })}">Niets selecteren</button>
+        <button class="chip" data-act="${act(() => { prodBeheer.selectie = null; render(); })}">Klaar</button>
+      </div>`
+    : `<div class="btn-row" style="margin-top:0">
         <button class="btn primary" data-act="${act(() => productModal())}">＋ Product</button>
         <button class="btn" data-act="${act(() => { imp.items = null; open('importeren'); })}">Lijst plakken</button>
       </div>
-      <div style="height:14px"></div>
-      ${lijst.length ? `<div class="list">${rijen}</div>` : '<div class="empty">Nog geen producten.<br>Tip: kopieer een menu van een website en kies <strong>Lijst plakken</strong>.</div>'}`,
+      ${lijst.length ? `<div class="btn-row" style="margin-top:10px">
+        <button class="btn" data-act="${act(() => { prodBeheer.selectie = new Set(); render(); })}">Meerdere verwijderen…</button>
+      </div>` : ''}
+      <div style="height:14px"></div>`;
+
+  return {
+    titel: sel ? 'Selecteren' : 'Producten',
+    html: `${knoppen}${zoekbalk}
+      ${lijst.length
+        ? `<div class="list" id="productlijst">${rijen}</div>
+           <div id="prod-geen" class="empty" hidden>Geen producten gevonden.</div>`
+        : '<div class="empty">Nog geen producten.<br>Tip: kopieer een menu van een website en kies <strong>Lijst plakken</strong>.</div>'}
+      ${sel ? `<div class="sticky-bottom">
+          <button class="btn danger block" ${sel.size ? '' : 'disabled'} data-act="${act(verwijderGeselecteerd)}">
+            ${sel.size ? `${sel.size} ${sel.size === 1 ? 'product' : 'producten'} verwijderen` : 'Tik op producten om ze te selecteren'}</button>
+        </div>` : ''}`,
+    na: filterProductLijst,
   };
 };
+
+async function verwijderGeselecteerd() {
+  const ids = [...prodBeheer.selectie].filter(id => product(id));
+  if (!ids.length) return;
+  const gebruikt = new Set(db.registraties.map(r => r.productId));
+  const weg = ids.filter(id => !gebruikt.has(id));
+  const inactief = ids.filter(id => gebruikt.has(id));
+  let tekst = `${ids.length} ${ids.length === 1 ? 'product' : 'producten'} verwijderen?`;
+  if (inactief.length) {
+    tekst += `\n\n${inactief.length} daarvan ${inactief.length === 1 ? 'is' : 'zijn'} al eens geregistreerd. ` +
+      `${inactief.length === 1 ? 'Dat product wordt' : 'Die worden'} op inactief gezet, zodat de geschiedenis en saldo's blijven kloppen.`;
+  }
+  if (!await vraag(tekst, { ok: 'Verwijderen', gevaar: true })) return;
+  const kopie = db.producten.map(p => ({ ...p }));
+  db.producten = db.producten.filter(p => !weg.includes(p.id));
+  for (const p of db.producten) if (inactief.includes(p.id)) p.actief = false;
+  bewaar();
+  prodBeheer.selectie = null;
+  render();
+  const delen = [weg.length && `${weg.length} verwijderd`, inactief.length && `${inactief.length} op inactief`].filter(Boolean);
+  toast(delen.join(', '), 'Ongedaan maken', () => {
+    db.producten = kopie;
+    bewaar();
+    render();
+    toast('Verwijderen ongedaan gemaakt');
+  }, 8000);
+}
 
 /* ---------- Producten importeren uit geplakte tekst ---------- */
 
